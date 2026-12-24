@@ -1,3 +1,6 @@
+mod shader_surfaces;
+
+use self::shader_surfaces::ShaderPipelines;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -133,6 +136,7 @@ struct WgpuPipelines {
     poly_sprites: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
+    shader_surfaces: ShaderPipelines,
     premultiplied_alpha: bool,
 }
 
@@ -1028,7 +1032,7 @@ impl WgpuRendererCore {
             &layouts.surfaces,
             None,
             wgpu::PrimitiveTopology::TriangleStrip,
-            &[Some(color_target)],
+            &[Some(color_target.clone())],
             false,
             &shader_module,
         );
@@ -1043,6 +1047,7 @@ impl WgpuRendererCore {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            shader_surfaces: ShaderPipelines::new(color_target),
             premultiplied_alpha,
         }
     }
@@ -1506,6 +1511,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        let shader_surfaces = self.prepare_shader_surfaces(scene, size, &mut instance_offset)?;
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1650,9 +1656,13 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
+                    // Surfaces showing video are macOS-only and are not
                     // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
+                    PrimitiveBatch::Surfaces(range) => {
+                        if let Some(prepared) = &shader_surfaces {
+                            self.draw_shader_surfaces(prepared, &scene.surfaces, range, &mut pass);
+                        }
+                    }
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }

@@ -355,6 +355,7 @@ pub use window::{
     outline, quad,
 };
 
+pub use window::{PaintedShader, Shader};
 pub use window_context::WindowContext;
 
 /// Deprecated: use [`WindowContext`] instead.

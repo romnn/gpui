@@ -6,6 +6,7 @@ mod image_atlas;
 mod native_view;
 mod prompts;
 mod replay;
+mod shader;
 mod style;
 mod tab_stop;
 
@@ -14,6 +15,7 @@ pub(crate) use focus::FocusGeneration;
 pub use focus::{FocusOutEvent, Focusable};
 pub use native_view::NativeView;
 pub use prompts::*;
+pub use shader::{PaintedShader, Shader};
 #[cfg(debug_assertions)]
 pub use style::DebugBelow;
 
