@@ -565,6 +565,20 @@ mod shaders {
         Ok(())
     }
 
+    /// Quads that let what is behind show do so on either side of a surface.
+    #[test]
+    fn surfaces_blend_with_translucent_quads_around_them() -> Result<()> {
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 64., 64., gpui::green().opacity(0.5)));
+        scene.insert_primitive(colored(area(0., 0., 64., 64.), [255, 0, 0, 128]));
+        scene.insert_primitive(solid_quad(0., 0., 64., 64., gpui::blue().opacity(0.5)));
+        scene.finish();
+        let image = headless_renderer()?.render_scene_to_image(&scene, device_size(64, 64))?;
+        let green = gpui::green().to_rgb().g;
+        assert_pixel(&image, 32, 32, [64, (green * 255. / 8.) as u8, 128, 255]);
+        Ok(())
+    }
+
     /// Images in different atlas textures each reach their own surface, up to
     /// their edges and no further.
     #[test]

@@ -13,8 +13,20 @@ struct ShaderSurface {
     // The index of the first number's word.
     @location(4) @interpolate(flat) numbers: u32,
     @location(5) @interpolate(flat) opacity: f32,
-    @location(6) @interpolate(flat) premultiplied: u32,
 }
+
+// As in `shaders.wgsl`.
+struct GlobalParams {
+    viewport_size: vec2<f32>,
+    path_paint_base: u32,
+    path_curve_base: u32,
+    depth_scale: f32,
+    quad_count: u32,
+    premultiplied_alpha: u32,
+    pad: u32,
+}
+
+@group(0) @binding(0) var<uniform> globals: GlobalParams;
 
 @group(2) @binding(0) var t_image: texture_2d<f32>;
 @group(2) @binding(1) var s_image: sampler;
@@ -48,14 +60,14 @@ fn vs_shader_surface(
     let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u));
 
     var out: ShaderSurface;
-    out.position = vec4<f32>(mix(vec2_at(record), vec2_at(record + 2u), corner), 0.0, 1.0);
+    let at = mix(vec2_at(record), vec2_at(record + 2u), corner) / globals.viewport_size;
+    out.position = vec4<f32>(at * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
     out.origin = vec2_at(record + 4u);
     out.size = vec2_at(record + 6u);
     out.tile_origin = vec2_at(record + 8u);
     out.tile_size = vec2_at(record + 10u);
     out.numbers = record + word(record + 12u);
     out.opacity = bitcast<f32>(word(record + 13u));
-    out.premultiplied = word(record + 14u);
     return out;
 }
 
@@ -63,5 +75,5 @@ fn vs_shader_surface(
 fn fs_shader_surface(surface: ShaderSurface) -> @location(0) vec4<f32> {
     let color = shade(surface, surface.position.xy);
     let alpha = color.a * surface.opacity;
-    return vec4<f32>(color.rgb * select(1.0, alpha, surface.premultiplied != 0u), alpha);
+    return vec4<f32>(color.rgb * select(1.0, alpha, globals.premultiplied_alpha != 0u), alpha);
 }

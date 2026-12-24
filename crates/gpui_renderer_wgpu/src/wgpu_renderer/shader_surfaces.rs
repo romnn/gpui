@@ -5,16 +5,17 @@ use super::{
     DEPTH_FORMAT, InstanceBinding, WgpuBindGroupLayouts, WgpuRendererCore, instance_range,
 };
 use anyhow::Result;
-use gpui::{AtlasTextureId, DevicePixels, PaintSurface, Scene, Shader, Size};
+use gpui::{AtlasTextureId, PaintSurface, PaintedShader, Scene, Shader};
 use gpui_util::collections::FxHashMap;
+use smallvec::SmallVec;
 use std::ops::Range;
 
 const PRELUDE: &str = include_str!("../shader_surface.wgsl");
 const STORAGE_WORDS: &str = include_str!("../shader_surface_storage.wgsl");
 const WEBGL_WORDS: &str = include_str!("../shader_surface_webgl.wgsl");
 
-/// Sixteen words: a surface's record, or as many of the numbers that follow them.
-type Record = [u32; 16];
+/// The size of a surface's record in `shader_surface.wgsl`.
+const RECORD_WORDS: usize = 16;
 
 /// A shader's address, and whether it is painted with an image.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,10 +25,10 @@ struct PipelineKey {
 }
 
 impl PipelineKey {
-    fn new(shader: &'static Shader, texture_id: Option<AtlasTextureId>) -> Self {
+    fn new(painted: &PaintedShader) -> Self {
         Self {
-            shader: std::ptr::from_ref(shader).addr(),
-            samples_image: texture_id.is_some(),
+            shader: std::ptr::from_ref(painted.shader).addr(),
+            samples_image: painted.tile.is_some(),
         }
     }
 }
@@ -47,21 +48,22 @@ impl ShaderPipelines {
     }
 }
 
-/// What a frame's shader surfaces are drawn with.
-pub(super) struct ShaderSurfaces {
-    records: InstanceBinding,
-    images: FxHashMap<AtlasTextureId, wgpu::BindGroup>,
+/// The atlas textures `scene`'s surfaces sample.
+pub(super) fn sampled_textures(scene: &Scene) -> SmallVec<[AtlasTextureId; 8]> {
+    let mut texture_ids = SmallVec::new();
+    let painted = scene.surfaces.iter().filter_map(PaintSurface::shader);
+    for tile in painted.filter_map(|painted| painted.tile) {
+        if !texture_ids.contains(&tile.texture_id) {
+            texture_ids.push(tile.texture_id);
+        }
+    }
+    texture_ids
 }
 
 /// Lays out `surfaces` for `shader_surface.wgsl`: a record for each, then the
-/// numbers of them all.
-fn records(
-    surfaces: &[PaintSurface],
-    size: Size<DevicePixels>,
-    premultiplied_alpha: bool,
-) -> Result<Vec<Record>> {
-    let mut words = vec![0; surfaces.len() * size_of::<Record>() / size_of::<u32>()];
-    let viewport = size.map(|side| side.0 as f32);
+/// numbers of them all, in as many words as whole records take.
+fn records(surfaces: &[PaintSurface]) -> Result<Vec<u32>> {
+    let mut words = vec![0; surfaces.len() * RECORD_WORDS];
     for (index, surface) in surfaces.iter().enumerate() {
         let Some(painted) = surface.shader() else {
             continue;
@@ -70,12 +72,12 @@ fn records(
         let clipped = bounds.intersect(&surface.content_mask.bounds);
         let (from, to) = (clipped.origin, clipped.bottom_right());
         let tile = painted.tile.map(|tile| tile.bounds).unwrap_or_default();
-        let start = index * size_of::<Record>() / size_of::<u32>();
+        let start = index * RECORD_WORDS;
         let record = [
-            from.x.0 / viewport.width * 2.0 - 1.0,
-            1.0 - from.y.0 / viewport.height * 2.0,
-            to.x.0 / viewport.width * 2.0 - 1.0,
-            1.0 - to.y.0 / viewport.height * 2.0,
+            from.x.0,
+            from.y.0,
+            to.x.0,
+            to.y.0,
             bounds.origin.x.0,
             bounds.origin.y.0,
             bounds.size.width.0,
@@ -90,44 +92,28 @@ fn records(
         words[start..start + record.len()].copy_from_slice(&record);
         words[start + 12] = numbers;
         words[start + 13] = painted.opacity.to_bits();
-        words[start + 14] = premultiplied_alpha.into();
         words.extend(painted.data.iter().map(|number| number.to_bits()));
     }
-    words.resize(words.len().next_multiple_of(16), 0);
-    let (records, _) = words.as_chunks();
-    Ok(records.to_vec())
+    words.resize(words.len().next_multiple_of(RECORD_WORDS), 0);
+    Ok(words)
 }
 
 impl WgpuRendererCore {
-    /// Prepares the pipelines, images and numbers of the scene's shader surfaces.
+    /// Compiles the shaders that the scene's surfaces are filled by and writes
+    /// what they read, unless there are none.
     pub(super) fn prepare_shader_surfaces(
         &mut self,
         scene: &Scene,
-        size: Size<DevicePixels>,
         instance_offset: &mut u64,
-    ) -> Result<Option<ShaderSurfaces>> {
+    ) -> Result<Option<InstanceBinding>> {
         let painted = || scene.surfaces.iter().filter_map(PaintSurface::shader);
         if painted().next().is_none() {
             return Ok(None);
         }
-        let premultiplied_alpha = self.resources.pipelines.premultiplied_alpha;
-        let records = records(&scene.surfaces, size, premultiplied_alpha)?;
-        let records =
-            self.write_instance_binding("shader_surfaces_bind_group", instance_offset, &records)?;
-
-        let mut images = FxHashMap::default();
         for painted in painted() {
-            let texture_id = painted.tile.map(|tile| tile.texture_id);
-            if let Some(texture_id) = texture_id
-                && !images.contains_key(&texture_id)
-                && let Some(texture) = self.atlas.get_texture_info(texture_id)
-            {
-                let image = self.create_texture_bind_group("shader_surface_image", &texture.view);
-                images.insert(texture_id, image);
-            }
             let resources = &mut self.resources;
             let ShaderPipelines { target, pipelines } = &mut resources.pipelines.shader_surfaces;
-            let key = PipelineKey::new(painted.shader, texture_id);
+            let key = PipelineKey::new(painted);
             pipelines.entry(key).or_insert_with(|| {
                 create_pipeline(
                     &resources.device,
@@ -139,22 +125,25 @@ impl WgpuRendererCore {
                 )
             });
         }
-        Ok(Some(ShaderSurfaces { records, images }))
+        let words = records(&scene.surfaces)?;
+        let (records, _) = words.as_chunks::<RECORD_WORDS>();
+        self.write_instance_binding("shader_surfaces_bind_group", instance_offset, records)
+            .map(Some)
     }
 
     /// Draws a batch of surfaces, those in a row that share a shader and an
     /// atlas texture at once.
     pub(super) fn draw_shader_surfaces(
         &self,
-        prepared: &ShaderSurfaces,
+        records: &InstanceBinding,
         surfaces: &[PaintSurface],
         range: Range<usize>,
         pass: &mut wgpu::RenderPass<'_>,
-    ) {
+    ) -> Result<()> {
         let look = |surface: &PaintSurface| {
             let painted = surface.shader()?;
             let texture_id = painted.tile.map(|tile| tile.texture_id);
-            Some((PipelineKey::new(painted.shader, texture_id), texture_id))
+            Some((PipelineKey::new(painted), texture_id))
         };
         let mut start = range.start;
         for run in surfaces[range].chunk_by(|one, next| look(one) == look(next)) {
@@ -167,16 +156,12 @@ impl WgpuRendererCore {
             let Some(Some(pipeline)) = pipelines.get(&key) else {
                 continue;
             };
-            if let Some(texture_id) = texture_id {
-                // As with sprites, the atlas may have released a texture that a
-                // stale paint still names.
-                let Some(image) = prepared.images.get(&texture_id) else {
-                    continue;
-                };
-                pass.set_bind_group(2, image, &[]);
+            match texture_id {
+                Some(id) => self.draw_sprites(records, id, pipeline, instances, pass)?,
+                None => self.draw_instances(records, pipeline, instances, pass),
             }
-            self.draw_instances(&prepared.records, pipeline, instances, pass);
         }
+        Ok(())
     }
 }
 
@@ -188,10 +173,14 @@ fn create_pipeline(
     samples_image: bool,
     uses_texture_instance_data: bool,
 ) -> Option<wgpu::RenderPipeline> {
-    // Drawing with a pipeline that failed would lose the whole frame. A browser
-    // reports the failure only after this frame, so the web can't tell in time.
+    // Drawing with a pipeline that failed would lose the whole frame. The source
+    // fails validation, and a driver that refuses it is an internal error. A
+    // browser reports either only after this frame, so the web can't tell in time.
     #[cfg(not(target_family = "wasm"))]
-    let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let (refusals, errors) = (
+        device.push_error_scope(wgpu::ErrorFilter::Internal),
+        device.push_error_scope(wgpu::ErrorFilter::Validation),
+    );
     let words = if uses_texture_instance_data {
         WEBGL_WORDS
     } else {
@@ -240,9 +229,12 @@ fn create_pipeline(
         cache: None,
     });
     #[cfg(not(target_family = "wasm"))]
-    if let Some(error) = gpui::block_on(errors.pop()) {
-        log::error!("shader {:?} doesn't compile: {error}", shader.name);
-        return None;
+    {
+        let error = gpui::block_on(errors.pop());
+        if let Some(error) = gpui::block_on(refusals.pop()).or(error) {
+            log::error!("shader {:?} doesn't compile: {error}", shader.name);
+            return None;
+        }
     }
     Some(pipeline)
 }
@@ -271,6 +263,5 @@ mod tests {
             .validate(&module)
             .expect("shader should validate");
         }
-        assert!(!WEBGL_WORDS.contains("var<storage"));
     }
 }

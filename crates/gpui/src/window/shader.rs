@@ -10,7 +10,8 @@ use std::sync::Arc;
 /// painted there, and tells one from another by its address.
 ///
 /// The WGSL in `source` defines this function, which returns the color of the
-/// pixel centered on `position`, with straight alpha:
+/// pixel centered on `position`. As in GPUI's own colors, its parts are sRGB
+/// values that aren't multiplied by its alpha.
 ///
 /// ```wgsl
 /// fn shade(surface: ShaderSurface, position: vec2<f32>) -> vec4<f32>
@@ -54,9 +55,9 @@ pub struct PaintedShader {
 impl PaintSurface {
     /// Returns the shader that fills the surface, if one does.
     pub fn shader(&self) -> Option<&PaintedShader> {
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_family = "wasm"))]
         return Some(&self.shader);
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_family = "wasm")))]
         return None;
     }
 }
@@ -79,8 +80,13 @@ impl Window {
         data: impl Into<Arc<[f32]>>,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_family = "wasm"))]
         {
+            let bounds = self.snap_bounds(bounds);
+            let content_mask = self.snapped_content_mask();
+            if bounds.intersect(&content_mask.bounds).is_empty() {
+                return Ok(());
+            }
             let tile = match image {
                 Some(image) => {
                     let Some(tile) = self.image_tile_for_paint(image, 0, None)? else {
@@ -92,8 +98,8 @@ impl Window {
             };
             let surface = PaintSurface {
                 order: 0,
-                bounds: self.cover_bounds(bounds),
-                content_mask: self.snapped_content_mask(),
+                bounds,
+                content_mask,
                 shader: PaintedShader {
                     shader,
                     tile,
@@ -103,18 +109,22 @@ impl Window {
             };
             self.rendered_frame.insert_primitive(surface);
         }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_family = "wasm")))]
         let _ = (shader, bounds, image, data);
         Ok(())
     }
 }
 
-#[cfg(all(test, not(any(target_os = "macos", target_os = "ios"))))]
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "freebsd", target_family = "wasm")
+))]
 mod tests {
     use super::*;
     use crate::{
-        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScaledPixels,
-        StyleRefinement, Styled as _, TestAppContext, canvas, div, point, px, size,
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+        RenderImageParams, ScaledPixels, StyleRefinement, Styled as _, TestAppContext, canvas, div,
+        point, px, size,
     };
     use image::{Frame, RgbaImage};
 
@@ -144,26 +154,39 @@ mod tests {
         }
     }
 
-    struct Root(Entity<Painter>);
+    struct Root {
+        painter: Entity<Painter>,
+        left: Pixels,
+    }
 
     impl Render for Root {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let size = StyleRefinement::default().w(px(20.)).h(px(10.));
-            div().opacity(0.5).child(self.0.clone().cached(size))
+            div()
+                .opacity(0.5)
+                .ml(self.left)
+                .child(self.painter.clone().cached(size))
         }
+    }
+
+    fn painter(cx: &mut TestAppContext) -> Entity<Painter> {
+        let frame = Frame::new(RgbaImage::new(4, 3));
+        cx.new(|_| Painter {
+            renders: 0,
+            image: Arc::new(RenderImage::new([frame])),
+        })
     }
 
     /// A shader reaches the scene with its image, numbers and opacity, and does
     /// so again when a cached view reuses its paint.
     #[gpui::test]
     fn painted_shaders_are_reused_by_cached_views(cx: &mut TestAppContext) {
-        let frame = Frame::new(RgbaImage::new(4, 3));
-        let painter = cx.new(|_| Painter {
-            renders: 0,
-            image: Arc::new(RenderImage::new([frame])),
-        });
-        let root = painter.clone();
-        let window = cx.add_window(|_, _| Root(root));
+        let painter = painter(cx);
+        let root = Root {
+            painter: painter.clone(),
+            left: px(0.),
+        };
+        let window = cx.add_window(|_, _| root);
         for _ in 0..2 {
             window.update(cx, |_, _, cx| cx.notify()).unwrap();
             cx.update_window(window.into(), |_, window, cx| {
@@ -186,5 +209,32 @@ mod tests {
             .unwrap();
         }
         painter.read_with(cx, |painter, _| assert_eq!(painter.renders, 1));
+    }
+
+    /// An area outside the window paints nothing and uploads no image.
+    #[gpui::test]
+    fn unseen_shaders_upload_nothing(cx: &mut TestAppContext) {
+        let painter = painter(cx);
+        let image = painter.read_with(cx, |painter, _| painter.image.clone());
+        let left = px(100_000.);
+        let window = cx.add_window(|_, _| Root { painter, left });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.rendered_frame.scene.surfaces.is_empty());
+            let key = RenderImageParams {
+                image_id: image.id,
+                frame_index: 0,
+            };
+            let mut missing = false;
+            window
+                .sprite_atlas
+                .get_or_insert_with(key.into(), &mut || {
+                    missing = true;
+                    Ok(None)
+                })
+                .unwrap();
+            assert!(missing);
+        })
+        .unwrap();
     }
 }

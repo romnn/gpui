@@ -1511,7 +1511,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
-        let shader_surfaces = self.prepare_shader_surfaces(scene, size, &mut instance_offset)?;
+        let shader_surfaces = self.prepare_shader_surfaces(scene, &mut instance_offset)?;
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1659,8 +1659,8 @@ impl WgpuRendererCore {
                     // Surfaces showing video are macOS-only and are not
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(range) => {
-                        if let Some(prepared) = &shader_surfaces {
-                            self.draw_shader_surfaces(prepared, &scene.surfaces, range, &mut pass);
+                        if let Some(records) = &shader_surfaces {
+                            self.draw_shader_surfaces(records, &scene.surfaces, range, &mut pass)?;
                         }
                     }
                     // Native views are only composited by the Metal renderer.
@@ -1779,7 +1779,7 @@ impl WgpuRendererCore {
     }
 
     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
-        let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
+        let mut texture_ids: SmallVec<[_; 8]> = shader_surfaces::sampled_textures(scene);
         for batch in scene.batches() {
             let texture_id = match batch {
                 PrimitiveBatch::MonochromeSprites { texture_id, .. }
