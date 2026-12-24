@@ -1223,6 +1223,8 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_family = "wasm"))]
+    pub shader: crate::PaintedShader,
 }
 
 impl From<PaintSurface> for Primitive {

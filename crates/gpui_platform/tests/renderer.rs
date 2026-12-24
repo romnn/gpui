@@ -427,6 +427,186 @@ fn tiny_tile_churn_does_not_overlap_a_live_tile() -> Result<()> {
     Ok(())
 }
 
+/// Shaders of the application's own, which only the wgpu renderer runs.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod shaders {
+    use super::*;
+    use gpui::{PaintSurface, PaintedShader, Shader};
+
+    /// Fills the area with the color its numbers give.
+    static NUMBERS: Shader = Shader {
+        name: "numbers",
+        source: "
+            fn shade(surface: ShaderSurface, position: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(
+                    number(surface, 0u), number(surface, 1u),
+                    number(surface, 2u), number(surface, 3u));
+            }",
+    };
+
+    /// Shows where in the area a pixel lies: red across it and green down it.
+    static PLACE: Shader = Shader {
+        name: "place",
+        source: "
+            fn shade(surface: ShaderSurface, position: vec2<f32>) -> vec4<f32> {
+                let at = (position - surface.origin) / surface.size;
+                return vec4<f32>(at, 0.0, 1.0);
+            }",
+    };
+
+    /// Stretches the image over the area.
+    static IMAGE: Shader = Shader {
+        name: "image",
+        source: "
+            fn shade(surface: ShaderSurface, position: vec2<f32>) -> vec4<f32> {
+                return sample_image(surface, (position - surface.origin) / surface.size);
+            }",
+    };
+
+    fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
+        solid_quad(x, y, width, height, gpui::black()).bounds
+    }
+
+    fn surface(
+        shader: &'static Shader,
+        bounds: Bounds<ScaledPixels>,
+        tile: Option<AtlasTile>,
+        data: &[f32],
+    ) -> PaintSurface {
+        PaintSurface {
+            order: 0,
+            bounds,
+            content_mask: ContentMask { bounds },
+            shader: PaintedShader {
+                shader,
+                tile,
+                data: data.into(),
+                opacity: 1.0,
+            },
+        }
+    }
+
+    fn colored(bounds: Bounds<ScaledPixels>, color: [u8; 4]) -> PaintSurface {
+        surface(
+            &NUMBERS,
+            bounds,
+            None,
+            &color.map(|byte| f32::from(byte) / 255.),
+        )
+    }
+
+    /// Each surface reads its own numbers, and what overlaps is drawn in the
+    /// order it was painted, among shaders and with other primitives.
+    #[test]
+    fn surfaces_draw_in_paint_order() -> Result<()> {
+        let mut scene = Scene::default();
+        scene.insert_primitive(colored(area(0., 0., 64., 64.), RED));
+        scene.insert_primitive(colored(area(16., 0., 48., 64.), GREEN));
+        scene.insert_primitive(solid_quad(32., 0., 32., 64., gpui::blue()));
+        scene.insert_primitive(colored(area(48., 0., 16., 64.), WHITE));
+        scene.finish();
+        let image = headless_renderer()?.render_scene_to_image(&scene, device_size(64, 64))?;
+        for (x, color) in [(8, RED), (24, GREEN), (40, BLUE), (56, WHITE)] {
+            assert_pixel(&image, x, 32, color);
+        }
+        Ok(())
+    }
+
+    /// A clipped surface draws the part inside its mask as if it weren't clipped.
+    #[test]
+    fn the_content_mask_clips_without_moving_the_area() -> Result<()> {
+        let mut clipped = surface(&PLACE, area(-10., 0., 100., 50.), None, &[]);
+        clipped.content_mask.bounds = area(20., 10., 20., 20.);
+        let mut scene = Scene::default();
+        scene.insert_primitive(clipped);
+        scene.finish();
+        let image = headless_renderer()?.render_scene_to_image(&scene, device_size(64, 64))?;
+        for (x, y) in [(19, 20), (40, 20), (30, 9), (30, 30)] {
+            assert_pixel(&image, x, y, BLACK);
+        }
+        // 40.5 of 100 pixels across and 25.5 of 50 down.
+        assert_pixel(&image, 30, 25, [103, 130, 0, 255]);
+        Ok(())
+    }
+
+    /// A shader that doesn't compile costs the frame nothing but itself.
+    #[test]
+    fn a_broken_shader_paints_nothing() -> Result<()> {
+        static BROKEN: Shader = Shader {
+            name: "broken",
+            source: "fn shade(surface: ShaderSurface) -> f32 { return missing; }",
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 64., 64., gpui::blue()));
+        scene.insert_primitive(surface(&BROKEN, area(0., 0., 32., 64.), None, &[]));
+        scene.insert_primitive(colored(area(48., 0., 16., 64.), RED));
+        scene.finish();
+        let mut renderer = headless_renderer()?;
+        for _ in 0..2 {
+            let image = renderer.render_scene_to_image(&scene, device_size(64, 64))?;
+            assert_pixel(&image, 16, 32, BLUE);
+            assert_pixel(&image, 56, 32, RED);
+        }
+        Ok(())
+    }
+
+    /// Alpha and the element's opacity both let what is behind show.
+    #[test]
+    fn colors_blend_by_their_alpha_and_the_opacity() -> Result<()> {
+        let mut half = colored(area(0., 0., 32., 64.), [255, 0, 0, 128]);
+        half.shader.opacity = 0.5;
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 64., 64., gpui::blue()));
+        scene.insert_primitive(half);
+        scene.finish();
+        let image = headless_renderer()?.render_scene_to_image(&scene, device_size(64, 64))?;
+        assert_pixel(&image, 16, 32, [64, 0, 191, 255]);
+        assert_pixel(&image, 48, 32, BLUE);
+        Ok(())
+    }
+
+    /// Quads that let what is behind show do so on either side of a surface.
+    #[test]
+    fn surfaces_blend_with_translucent_quads_around_them() -> Result<()> {
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 64., 64., gpui::green().opacity(0.5)));
+        scene.insert_primitive(colored(area(0., 0., 64., 64.), [255, 0, 0, 128]));
+        scene.insert_primitive(solid_quad(0., 0., 64., 64., gpui::blue().opacity(0.5)));
+        scene.finish();
+        let image = headless_renderer()?.render_scene_to_image(&scene, device_size(64, 64))?;
+        let green = gpui::green().to_rgb().g;
+        assert_pixel(&image, 32, 32, [64, (green * 255. / 8.) as u8, 128, 255]);
+        Ok(())
+    }
+
+    /// Images in different atlas textures each reach their own surface, up to
+    /// their edges and no further.
+    #[test]
+    fn images_are_sampled_inside_their_own_tile() -> Result<()> {
+        let mut renderer = headless_renderer()?;
+        let atlas = renderer.sprite_atlas();
+        let red = insert_image(&*atlas, 1, device_size(2, 2), &bgra(RED).repeat(4))?;
+        let blue = insert_image(&*atlas, 2, device_size(2, 2), &bgra(BLUE).repeat(4))?;
+        let wide = bgra(GREEN).repeat(2000 * 2);
+        let green = insert_image(&*atlas, 3, device_size(2000, 2), &wide)?;
+        assert_eq!(red.texture_id, blue.texture_id);
+        assert_ne!(red.texture_id, green.texture_id);
+
+        let mut scene = Scene::default();
+        for (x, tile) in [(0., red), (20., green), (40., blue)] {
+            scene.insert_primitive(surface(&IMAGE, area(x, 0., 20., 20.), Some(tile), &[]));
+        }
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, device_size(60, 20))?;
+        for (left, color) in [(0, RED), (20, GREEN), (40, BLUE)] {
+            for (x, y) in [(0, 0), (19, 0), (0, 19), (19, 19), (10, 10)] {
+                assert_pixel(&image, left + x, y, color);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn device_size(width: i32, height: i32) -> Size<DevicePixels> {
     Size {
         width: DevicePixels(width),
