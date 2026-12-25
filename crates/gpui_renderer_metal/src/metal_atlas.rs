@@ -164,6 +164,10 @@ impl PlatformAtlas for MetalAtlas {
     fn take_glyphs_invalidated(&self) -> bool {
         self.glyphs_invalidated.take()
     }
+
+    fn contains(&self, key: &AtlasKey) -> bool {
+        self.state.borrow().contains(key)
+    }
 }
 
 impl AtlasBackend for MetalAtlasTextures {

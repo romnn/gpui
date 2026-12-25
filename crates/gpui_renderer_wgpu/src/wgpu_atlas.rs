@@ -353,6 +353,10 @@ impl PlatformAtlas for WgpuAtlas {
     fn take_glyphs_invalidated(&self) -> bool {
         self.glyphs_invalidated.take()
     }
+
+    fn contains(&self, key: &AtlasKey) -> bool {
+        self.state.borrow().contains(key)
+    }
 }
 
 impl AtlasBackend for WgpuAtlasTextures {
@@ -792,7 +796,9 @@ mod tests {
         atlas
             .get_or_insert_with(key.clone(), &mut build)?
             .expect("tile should be created");
+        assert!(atlas.contains(&key));
         atlas.remove(&key);
+        assert!(!atlas.contains(&key));
         atlas.before_frame();
         Ok(())
     }
