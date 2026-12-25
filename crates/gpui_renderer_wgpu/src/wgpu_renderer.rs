@@ -1265,6 +1265,7 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        self.needs_redraw |= core.resources.pipelines.shader_surfaces.compiling;
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
@@ -2278,7 +2279,8 @@ impl WgpuRenderer {
         self.device_errors.device_lost()
     }
 
-    /// Returns true if a redraw is needed because GPU state was cleared.
+    /// Returns true if a redraw is needed because GPU state was cleared or a
+    /// shader is still compiling.
     /// Calling this method clears the flag.
     pub fn needs_redraw(&mut self) -> bool {
         std::mem::take(&mut self.needs_redraw)
@@ -2758,12 +2760,13 @@ impl WgpuHeadlessRenderer {
         #[cfg(feature = "bench-support")]
         let gpu_frame_profiler = GpuFrameProfiler::new(&context.device, &context.queue);
         let atlas = Rc::new(WgpuAtlas::from_context(&context));
-        let core = WgpuRendererCore::new(
+        let mut core = WgpuRendererCore::new(
             &context,
             atlas,
             target_format,
             wgpu::CompositeAlphaMode::Opaque,
         );
+        core.resources.pipelines.shader_surfaces.waits = true;
 
         Ok(Self {
             context,
