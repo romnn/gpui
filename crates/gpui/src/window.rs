@@ -9986,6 +9986,10 @@ mod tests {
             fn take_glyphs_invalidated(&self) -> bool {
                 self.inner.take_glyphs_invalidated()
             }
+
+            fn contains(&self, key: &AtlasKey) -> bool {
+                self.inner.contains(key)
+            }
         }
 
         let platform = Arc::new(CountingTextSystem::new(1));

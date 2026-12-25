@@ -390,7 +390,6 @@ impl Window {
         self.sprite_atlas.contains(key)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     #[expect(missing_docs)]
     pub fn has_image_frame_atlas_entry(&self, image_id: ImageId, frame_index: usize) -> bool {
         let contains = |params: RenderImageParams| self.sprite_atlas.contains(&params.into());
@@ -409,7 +408,9 @@ impl Window {
     }
 
     /// Returns whether every frame of an image is present in the sprite atlas.
-    #[cfg(any(test, feature = "test-support"))]
+    ///
+    /// Painting a frame that isn't uploads it first. An application can ask this
+    /// to spread the uploads of many images over several window frames.
     pub fn has_image_atlas_entry(&self, data: &RenderImage) -> bool {
         data.frame_count() > 0
             && (0..data.frame_count()).all(|frame| self.has_image_frame_atlas_entry(data.id, frame))
@@ -1067,6 +1068,10 @@ mod tests {
 
         fn take_glyphs_invalidated(&self) -> bool {
             self.atlas.take_glyphs_invalidated()
+        }
+
+        fn contains(&self, key: &AtlasKey) -> bool {
+            self.atlas.contains(key)
         }
     }
 

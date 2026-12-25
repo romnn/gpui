@@ -2162,10 +2162,8 @@ pub trait PlatformAtlas {
     /// since the last call.
     fn take_glyphs_invalidated(&self) -> bool;
 
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-    fn contains(&self, _key: &AtlasKey) -> bool {
-        false
-    }
+    /// Returns whether the atlas holds a tile for `key`.
+    fn contains(&self, key: &AtlasKey) -> bool;
 }
 
 #[doc(hidden)]
@@ -2412,7 +2410,6 @@ impl PlatformAtlas for HeadlessAtlas {
         self.glyphs_invalidated.take()
     }
 
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, key: &AtlasKey) -> bool {
         self.state.borrow().contains(key)
     }
