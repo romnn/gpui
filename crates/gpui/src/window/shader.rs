@@ -9,6 +9,11 @@ use std::sync::Arc;
 /// Declare it as a `static`: each window compiles a shader when it is first
 /// painted there, and tells one from another by its address.
 ///
+/// Compiling can take most of a second. Until it is done the shader paints
+/// nothing, and then the window is drawn again. With OpenGL and on the web, the
+/// frame waits for it instead. To have a shader ready in time, paint it once
+/// ahead of time, for example with an opacity of zero.
+///
 /// The WGSL in `source` defines this function, which returns the color of the
 /// pixel centered on `position`. As in GPUI's own colors, its parts are sRGB
 /// values that aren't multiplied by its alpha.
