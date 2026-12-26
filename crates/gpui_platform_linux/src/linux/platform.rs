@@ -1221,27 +1221,33 @@ pub(super) fn reveal_path_internal(
 ) {
     executor
         .spawn(async move {
-            if let Some(dir) = File::open(path.clone()).log_err() {
-                match ashpd::desktop::open_uri::OpenDirectoryRequest::default()
-                    .activation_token(activation_token.clone().map(ashpd::ActivationToken::from))
-                    .send(&dir.as_fd())
-                    .await
-                {
-                    Ok(_) => return,
-                    Err(e) => log::error!("Failed to open with dbus: {}", e),
+            // Only the portal needs the file itself open, and its folder can be shown without that.
+            match File::open(&path) {
+                Ok(file) => {
+                    match ashpd::desktop::open_uri::OpenDirectoryRequest::default()
+                        .activation_token(
+                            activation_token.clone().map(ashpd::ActivationToken::from),
+                        )
+                        .send(&file.as_fd())
+                        .await
+                    {
+                        Ok(_) => return,
+                        Err(e) => log::error!("Failed to open with dbus: {}", e),
+                    }
                 }
-                let directory = if path.is_dir() {
-                    path.as_path()
-                } else {
-                    path.parent().unwrap_or(Path::new(""))
-                };
-                run_open_commands(
-                    directory.as_os_str(),
-                    activation_token.as_deref(),
-                    &environment,
-                )
-                .await;
+                Err(e) => log::error!("Failed to open {}: {}", path.display(), e),
             }
+            let directory = if path.is_dir() {
+                path.as_path()
+            } else {
+                path.parent().unwrap_or(Path::new(""))
+            };
+            run_open_commands(
+                directory.as_os_str(),
+                activation_token.as_deref(),
+                &environment,
+            )
+            .await;
         })
         .detach();
 }
